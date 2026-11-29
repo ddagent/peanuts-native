@@ -3,7 +3,7 @@
 // each DS screen into a dedicated (512x384 DS layer + 1440x1080 HD UI layer) pair before its final
 // 1920x1080 composite pass. This module latches those 4 pre-composite targets, composites the top
 // pair at native 4:3 onto the main swapchain, and composites the bottom pair at native 4:3 onto a
-// second Vulkan swapchain owned by the companion display's SurfaceView — zero CPU readback, zero
+// second Vulkan swapchain owned by the companion display's SurfaceView - zero CPU readback, zero
 // composite cropping, and automatic passthrough whenever menus/overlays replace the 4-RTT composite.
 #pragma once
 #include <stdint.h>
