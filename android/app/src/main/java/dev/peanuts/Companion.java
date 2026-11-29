@@ -121,23 +121,48 @@ public final class Companion {
     static String runningTitleId() { Activity g = decidingGame; return g != null ? titleId(g) : null; }
     private static String titleId(Activity game) { return String.valueOf(game.getIntent().getStringExtra("title_id")); }
 
-    /** Whether PN_DUAL_RTT is enabled in the run's env.txt or env-&lt;title ID&gt;.txt (read before Native.start hands env lines to the host). */
-    private static boolean dualInEnv(Activity game) {
-        for (java.io.File f : new java.io.File[] { new java.io.File(game.getExternalFilesDir(null), "env.txt"),
-                                                   new java.io.File(game.getExternalFilesDir(null), "env-" + titleId(game) + ".txt") }) {
-            try {
-                if (!f.isFile()) continue;
-                for (String line : java.nio.file.Files.readAllLines(f.toPath())) {
-                    int eq = line.indexOf('=');
-                    if (eq <= 0) continue;
-                    if (line.substring(0, eq).trim().equals("PN_DUAL_RTT")) {
-                        String v = line.substring(eq + 1).trim();
-                        if (!v.isEmpty() && !v.chars().allMatch(c -> c == '0')) return true;
-                    }
-                }
-            } catch (Exception ignored) { }
+    /** Scan env lines for PN_DUAL_RTT, updating {@code on} whenever the key is set (last line wins, matching GameActivity). */
+    private static boolean scanDualEnv(Iterable<String> lines, boolean on) {
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            if (line.substring(0, eq).trim().equals("PN_DUAL_RTT")) {
+                String v = line.substring(eq + 1).trim();
+                on = !v.isEmpty() && !v.chars().allMatch(c -> c == '0');
+            }
         }
-        return false;
+        return on;
+    }
+
+    /** Whether PN_DUAL_RTT is enabled across the same three sources GameActivity hands to the host, in the same order: env.txt, Game settings (Prefs.gameEnv), env-&lt;title ID&gt;.txt. */
+    @SuppressWarnings("deprecation")
+    private static boolean dualInEnv(Activity game) {
+        String id = titleId(game);
+        java.io.File files = game.getExternalFilesDir(null);
+        boolean on = false;
+        try {
+            java.io.File f = new java.io.File(files, "env.txt");
+            if (f.isFile()) on = scanDualEnv(java.nio.file.Files.readAllLines(f.toPath()), on);
+        } catch (Exception ignored) { }
+        try {
+            String prefsEnv = game.getSharedPreferences("launcher", android.content.Context.MODE_MULTI_PROCESS).getString("env@" + id, "");
+            if (prefsEnv != null && !prefsEnv.isEmpty()) on = scanDualEnv(java.util.Arrays.asList(prefsEnv.split("\r?\n")), on);
+        } catch (Exception ignored) { }
+        try {
+            java.io.File f = new java.io.File(files, "env-" + id + ".txt");
+            if (f.isFile()) on = scanDualEnv(java.nio.file.Files.readAllLines(f.toPath()), on);
+        } catch (Exception ignored) { }
+        return on;
+    }
+
+    /** Whether direct 4-RTT dual-screen mode (PN_DUAL_RTT) is active for this run. */
+    private static boolean isDual(Activity game) {
+        boolean dual = false;
+        try { dual = Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) { }
+        if (!dual && game != null) dual = dualInEnv(game);
+        return dual;
     }
 
     /** The game left the foreground (GameActivity.onStop): the companion's window is taken off the second display until {@link #back}. */
@@ -149,9 +174,7 @@ public final class Companion {
         if (screenUp) { screenUp = false; CompanionScreen.close(); Log.i(TAG, "the game left the foreground: the companion's screen is closed until it is back"); }
         GameScreen.away();
         if (shown != null) {
-            boolean dual = false;
-            try { dual = Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) {}
-            if (dual) {
+            if (isDual(decidingGame)) {
                 // Direct Vulkan SurfaceView must be dismissed so Android removes its SurfaceFlinger layer cleanly
                 closeWindows();
             } else {
@@ -460,19 +483,20 @@ public final class Companion {
     /** Whether the second display shows the companion or Peanuts' page now (what {@link #toggleScreen} would hide); null when toggleScreen could do nothing. The adb control's game command */
     public static Boolean screenShown(Activity game) { return canToggle(game) ? !hidden && screenIsUp() : null; }
 
-    /** Temporarily release the second display while Switch TextInput (swkbd) is open so Android's soft keyboard can show there. */
+    /** Temporarily release the second display in dual mode (PN_DUAL_RTT) while Switch TextInput (swkbd) is open so Android's soft keyboard can show there. */
     public static void keyboardOpen(boolean open) {
         if (open) {
+            if (!isDual(decidingGame)) return;
             keyboardHidden = true;
             if (shown != null) {
-                Log.i(TAG, "keyboard open: dismissing second-screen Presentation so IME can show");
+                Log.i(TAG, "keyboard open: dismissing dual-screen Presentation so IME can show");
                 closeWindows();
                 tell(decidingGame, "none");
             }
         } else if (keyboardHidden) {
             keyboardHidden = false;
             if (!hidden && !away && !stopped && allowed && decidingGame != null) {
-                Log.i(TAG, "keyboard closed: restoring second-screen Presentation");
+                Log.i(TAG, "keyboard closed: restoring dual-screen Presentation");
                 place(decidingGame);
             }
         }
@@ -562,8 +586,7 @@ public final class Companion {
         if (game == null || stopped || game.isFinishing() || game.isDestroyed()) return;
         int state = Bridge.rtStateSafe();
         boolean developerReadout = PeanutsPrefs.developerReadout(game);
-        boolean dual = dualInEnv(game);
-        try { dual |= Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) { }
+        boolean dual = isDual(game);
         if (state == Bridge.RT_PENDING && !developerReadout && !dual) {
             ui.postDelayed(() -> decide(dm), DECIDE_POLL_MS);
             return;
