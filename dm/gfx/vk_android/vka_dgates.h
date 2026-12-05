@@ -2,4 +2,5 @@
 // X(switch, epoch, old default): a game whose baseline is below the epoch keeps the old default
 #define VKA_DGATES(X) \
     X("DM_VK_IMG_DECL_REMAKE", 1u, 0) \
-    X("DM_VK_TBUF_ALIGN", 2u, 0)
+    X("DM_VK_TBUF_ALIGN", 2u, 0) \
+    X("DM_VK_TBUF_STORAGE_SHADOW", 3u, 0)
