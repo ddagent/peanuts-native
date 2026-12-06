@@ -113,9 +113,9 @@ final class CompanionPage {
         auxSurface.setVisibility(View.GONE);
         auxSurface.setOnTouchListener(this::onDualTouch);
         auxSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder h) { try { Bridge.setAuxSurface(h.getSurface()); } catch (UnsatisfiedLinkError ignored) { } }
-            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { try { Bridge.setAuxSurface(h.getSurface()); } catch (UnsatisfiedLinkError ignored) { } }
-            @Override public void surfaceDestroyed(SurfaceHolder h) { try { Bridge.setAuxSurface(null); } catch (UnsatisfiedLinkError ignored) { } }
+            @Override public void surfaceCreated(SurfaceHolder h) { auxSet(h.getSurface()); }
+            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { auxSet(h.getSurface()); }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { auxClear(); }
         });
         root.addView(auxSurface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         return root;
@@ -125,13 +125,24 @@ final class CompanionPage {
     private static int showing;
     private boolean started;
 
+    /** The page whose aux SurfaceView the host presents the bottom screen to (it has one aux window, peanuts_dual.c g_awin); null: none. Only that page
+     *  clears it, so a page that goes after another one took over (Swap screens: the old screen's page stops after the new one's surface came) leaves the
+     *  new window alone. UI thread */
+    private static CompanionPage auxOwner;
+    private void auxSet(android.view.Surface s) { auxOwner = this; try { Bridge.setAuxSurface(s); } catch (UnsatisfiedLinkError ignored) { } }
+    private void auxClear() {
+        if (auxOwner != this) return;
+        auxOwner = null;
+        try { Bridge.setAuxSurface(null); } catch (UnsatisfiedLinkError ignored) { }
+    }
+
     void start() {
         if (!started) { started = true; if (showing++ == 0) { try { Bridge.present(true); } catch (UnsatisfiedLinkError ignored) { } } }
         ui.removeCallbacks(poller);
         poll();
     }
     void stop() {
-        if (dualSurface) { try { Bridge.setAuxSurface(null); } catch (UnsatisfiedLinkError ignored) { } }
+        if (dualSurface) auxClear();
         if (started) { started = false; if (--showing == 0) { try { Bridge.present(false); } catch (UnsatisfiedLinkError ignored) { } } }
         ui.removeCallbacksAndMessages(null);
         if (brightnessObserver != null) { try { getContext().getContentResolver().unregisterContentObserver(brightnessObserver); } catch (RuntimeException ignored) { } brightnessObserver = null; }
@@ -200,9 +211,20 @@ final class CompanionPage {
         return true;
     }
 
+    /** Whether this page has a screen of its own (the second screen, or the device's screen while the game is on another): only there does the bottom screen
+     *  of direct dual-screen presentation take the page. Not beside the game (its window) or over it (CompanionDialog): the aux SurfaceView would share the
+     *  game's screen, and the host has one aux window for one page */
+    private boolean ownScreen() {
+        if (beside) return false;
+        android.view.Display d;   // the context's: known before the window is attached (a Presentation's context is its display's)
+        try { d = getContext().getDisplay(); } catch (UnsupportedOperationException e) { d = auxSurface.getDisplay(); }
+        int g = Companion.gameDisplayId();
+        return d != null && g >= 0 && d.getDisplayId() != g;
+    }
+
     private void poll() {
         boolean wantDual = false;
-        try { wantDual = Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) { }
+        if (ownScreen()) try { wantDual = Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) { }
         if (wantDual) {
             if (!dualSurface) {
                 dualSurface = true;
@@ -215,7 +237,7 @@ final class CompanionPage {
             return;
         } else if (dualSurface) {
             dualSurface = false;
-            try { Bridge.setAuxSurface(null); } catch (UnsatisfiedLinkError ignored) { }
+            auxClear();
             auxSurface.setVisibility(View.GONE);
             textRoot.setVisibility(View.VISIBLE);
         }

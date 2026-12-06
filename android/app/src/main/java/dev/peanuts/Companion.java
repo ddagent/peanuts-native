@@ -34,6 +34,8 @@ public final class Companion {
     private static boolean stopped;
     /** Set once decide() resolves: whether this run is allowed to take the second display at all. Until then, a hot-plugged display is ignored. */
     private static boolean allowed;
+    /** decide() saw direct dual-screen presentation (PN_DUAL_RTT) on for this run: it then allows the second screen without waiting for a companion */
+    private static boolean dualRun;
     /** Set while the game's activity is stopped (Home or another app is in front, or the screen is off): the companion's window is off the second display
      * then, which goes back to whatever Android shows there. A Presentation is not closed by its activity stopping, so without this the companion stayed
      * on the bottom screen over the home screen or the other app (seen on the AYN Thor, 2026-11-15). */
@@ -511,6 +513,7 @@ public final class Companion {
         startedAt = android.os.SystemClock.elapsedRealtime();
         preparedSeen = false;
         allowed = false;
+        dualRun = false;
         away = false;
         hidden = false;
         keyboardHidden = false;
@@ -604,9 +607,19 @@ public final class Companion {
         if (state != Bridge.RT_LOADED && dual && !developerReadout) Log.i(TAG, "direct dual-screen Vulkan presentation enabled (PN_DUAL_RTT=1)");
         if (state == Bridge.RT_FAILED) Log.w(TAG, "a companion package was found but the runtime refused it (see earlier \"peanuts\" logs); " +
                 (developerReadout ? "showing the developer readout instead" : "second display left to Android"));
+        dualRun = dual;
         allowed = true;
         show(game, decidingGameName, dm);
         CompanionBeside.update();   // no screen took it: beside the game, with a controller
+        if (dual && state == Bridge.RT_PENDING) ui.postDelayed(() -> watchLoad(game), DECIDE_POLL_MS);
+    }
+
+    /** A dual run decided before the runtime did: once it leaves RT_PENDING, the page beside the game is placed again, since dualOnly() now knows
+     * whether a companion loaded */
+    private static void watchLoad(Activity game) {
+        if (decidingGame != game || stopped || game.isFinishing() || game.isDestroyed()) return;
+        if (Bridge.rtStateSafe() == Bridge.RT_PENDING) { ui.postDelayed(() -> watchLoad(game), DECIDE_POLL_MS); return; }
+        CompanionBeside.update();
     }
 
     private static void show(Activity game, String gameName, DisplayManager dm) {
@@ -678,13 +691,21 @@ public final class Companion {
     /** The companion's page over the game (CompanionDialog), from the in-game menu's Companion row; null while it is closed */
     private static CompanionDialog here;
 
+    /** allowed only for direct dual-screen presentation: no companion loaded (now: one may load after decide(), which does not wait for it in a dual run)
+     *  and no developer readout. The second screen shows the bottom screen; a device with one screen keeps the game alone, as without the switch: no page
+     *  beside or over the game */
+    private static boolean dualOnly(Activity game) { return dualRun && Bridge.rtStateSafe() != Bridge.RT_LOADED && !PeanutsPrefs.developerReadout(game); }
+
     /** Whether the in-game menu has a Companion row for this game (InGamePanel): one is installed and loads (its Second screen is not Off), and the device has
      *  no second screen of its own to show it on */
     /** Whether the companion may show beside the game (CompanionBeside): it has loaded, the game is in front on a device without a second screen of its own and
      *  not on a TV, and no other screen shows the companion (a TV with Companion on a TV, the device's screen while the game is on a TV) */
     static boolean besideFree(Activity game) {
-        return game == decidingGame && allowed && !stopped && !away && shown == null && !(screenUp && screenPage) && !Screens.onTv(game) && !hasSecondDisplay(game);
+        return game == decidingGame && allowed && !dualOnly(game) && !stopped && !away && shown == null && !(screenUp && screenPage) && !Screens.onTv(game) && !hasSecondDisplay(game);
     }
+
+    /** The running game's display (-1 between games): CompanionPage's direct dual-screen presentation takes only a page on another screen */
+    static int gameDisplayId() { Activity g = decidingGame; Display d = g != null ? g.getDisplay() : null; return d != null ? d.getDisplayId() : -1; }
 
     public static boolean inMenu(Activity game) {
         String id = titleId(game);
@@ -697,7 +718,7 @@ public final class Companion {
         if (shown != null) return "On the TV";   // Companion on a TV
         if (CompanionBeside.on()) return "Beside the game";
         if (screenUp && screenPage) return "On the device's screen";   // the game is on the TV
-        if (!allowed) return Bridge.rtStateSafe() == Bridge.RT_PENDING ? "Still loading" : "Did not load";
+        if (!allowed || dualOnly(game)) return Bridge.rtStateSafe() == Bridge.RT_PENDING ? "Still loading" : "Did not load";
         return null;
     }
 
