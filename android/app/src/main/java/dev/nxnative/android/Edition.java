@@ -21,8 +21,11 @@ final class Edition {
     private static final Map<String, String> cache = new HashMap<>();   // program 1's main.npdm path and identity → its title ID ("" when unreadable)
 
     /** Program 1's title ID in a dump folder (upper case, from its main.npdm), null when the dump has none */
-    static String program1(File game) {
-        File d = DumpLayout.programDir(game, 1);
+    static String program1(File game) { return programId(game, 1); }
+
+    /** Program n's title ID in a dump folder (upper case, from its main.npdm), null when the dump has none (and for a .nup, which holds program 0 only) */
+    static String programId(File game, int n) {
+        File d = DumpLayout.programDir(game, n);
         if (d == null) return null;
         File npdm = new File(d, "exefs/main.npdm");
         String key = npdm.getAbsolutePath() + ":" + npdm.length() + ":" + npdm.lastModified();
@@ -69,6 +72,23 @@ final class Edition {
         File[] places = {AppStorage.pack(c, p1), new File(game.getParentFile(), p1 + "-work/android-pack")};
         for (File d : places)
             if (new File(d, "pack.tsv").isFile()) return new Game(p1, name(g), g.gameDir, d.getPath());
+        return null;
+    }
+
+    /**
+     * The game oe::ExecuteProgram(n) starts from a card (ProgramSwitchActivity): program n of the card's application, whose title ID is the application's with n
+     * in its low byte. The library's card of that title ID first (a game of its own: a .nup per program, or the card itself when n is its own program), else
+     * program n of the card's dump folder with its pack (forPlay's places). null when neither has it, or program n has no pack yet
+     */
+    static Game program(Context c, Game card, int n) {
+        String id = String.format(java.util.Locale.ROOT, "%016X", (Long.parseUnsignedLong(card.titleId, 16) & ~0xFFL) | n);
+        for (Game g : Game.load(c)) if (g.titleId.equalsIgnoreCase(id)) return g;
+        if (n == 0 || !id.equals(programId(new File(card.gameDir), n))) return null;
+        File game = new File(card.gameDir).getAbsoluteFile();
+        File[] places = {AppStorage.pack(c, id), new File(game.getParentFile(), id + "-work/android-pack")};
+        Profile p = Profile.of(id);
+        for (File d : places)
+            if (new File(d, "pack.tsv").isFile()) return new Game(id, p != null && !p.name.isEmpty() ? p.name : card.name + " (program " + n + ")", card.gameDir, d.getPath());
         return null;
     }
 

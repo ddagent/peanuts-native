@@ -57,6 +57,8 @@ import java.util.Map;
  */
 public final class GameActivity extends Activity implements SurfaceHolder.Callback, InputManager.InputDeviceListener {
     private static final int KEEP_LOGS = 10;
+    private static volatile GameActivity activeInstance;   // the game's screen, for oe::ExecuteProgram (executeProgram)
+    private static final java.util.concurrent.atomic.AtomicInteger execSeq = new java.util.concurrent.atomic.AtomicInteger();
 
     private TextView overlay;
     private TextView tag, fps;   // the build tag (top left) and the frame rate with the other items (top right, Overlay) as views over the game, shown only while the host's present does not draw them (fpsTick)
@@ -95,6 +97,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        activeInstance = this;
         dev.peanuts.ui.GameControls.host(controlsHost = peanutsControls());   // PEANUTS: the stats page's console mode and frame rate cap pop-ups
         peanutsCtl = dev.peanuts.ctl.GameLink.register(this);   // PEANUTS: the same controls for the adb control's game command, from the launcher's process
         fitOrientation();
@@ -1138,6 +1141,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (!testApp() && user.removeIf(kv -> kv.startsWith("DM_TEST_CRASH="))) unknownNotes.add("[nxlaunch] DM_TEST_CRASH not taken: the test app only");
             dev.peanuts.local.LocalStart.complete(this, env, user);   // PEANUTS: a Local start's mods value from what it runs, its Wi-Fi lock and room beacon (LocalStart)
             env.addAll(user);
+            // oe::ExecuteProgram: the launch parameter the program before this one handed over (ProgramSwitchActivity), after the user's lines so that none replaces it
+            String oeParam = getIntent().getStringExtra("oe_launch_param");
+            if (oeParam != null) env.add("DM_LAUNCH_PARAM=" + oeParam);
+            pruneLaunchParams(getCacheDir(), oeParam);
             dev.peanuts.build.ShaderCapture.environment(this, env);   // PEANUTS: isolated silent capture, after user overrides
             for (String k : Readiness.unknownSwitches(user, KNOWN_SWITCHES)) unknownNotes.add(Readiness.unknownLine(k, switchFrom(k, files, id), KNOWN_SWITCHES));
             boolean stretch = false;
@@ -1359,6 +1366,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (audioMode != null) { audio.removeOnModeChangedListener(audioMode); audioMode = null; }   // PEANUTS: Play with other apps' sound
             if (route != null) { audio.unregisterAudioDeviceCallback(route); route = null; }
         }
+        if (activeInstance == this) activeInstance = null;
         super.onDestroy();
     }
 
@@ -1374,6 +1382,69 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     // ---- The save's lock (SaveStore.Lock on <save>.lock): taken before the save is recovered and kept while this process lives, so a backup or restore of this save
     // never runs beside the game (SaveUi asks SaveStore.inUse); the process ending releases it ----
+    /** Launch parameter files of earlier switches (oe-launch-*.bin in the cache), except the one this start reads; a file younger than 30 s may be a start's still on its way */
+    private static void pruneLaunchParams(File cacheDir, String keep) {
+        File[] list = cacheDir == null ? null : cacheDir.listFiles((d, name) -> name.startsWith("oe-launch-") && name.endsWith(".bin"));
+        if (list == null) return;
+        long cutoff = System.currentTimeMillis() - 30_000L;
+        for (File f : list) if (!f.getAbsolutePath().equals(keep) && f.lastModified() < cutoff && !f.delete()) android.util.Log.w("nxnative", "cannot delete " + f);
+    }
+
+    /**
+     * oe::ExecuteProgram(index, param) from nxlaunch.c (exec_program_cb, a plain host thread; the host stopped audio and graphics): the launch parameter goes into a
+     * cache file, the save lock is released and ProgramSwitchActivity starts on this screen's display, which waits for this process to end and starts program index.
+     * true once it is started and this screen finishes (the host then exits); false leaves the game running: no game screen, a shader capture, a Local Play room
+     */
+    static boolean executeProgram(int index, byte[] param) {
+        final GameActivity a = activeInstance;
+        if (a == null || a.isFinishing() || dev.peanuts.build.ShaderCapture.active(a) || dev.peanuts.local.LocalStart.active()) return false;
+        String paramPath = null;
+        if (param != null && param.length > 0) {
+            File dst = new File(a.getCacheDir(), "oe-launch-" + android.os.Process.myPid() + "-" + execSeq.incrementAndGet() + ".bin"), tmp = new File(dst.getPath() + ".tmp");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) { out.write(param); out.getFD().sync(); }
+            catch (IOException e) { android.util.Log.w("nxnative", "ExecuteProgram: cannot write the launch parameter", e); return false; }
+            if (!tmp.renameTo(dst)) { android.util.Log.w("nxnative", "ExecuteProgram: cannot rename " + tmp); return false; }
+            paramPath = dst.getPath();
+        }
+        final String paramFile = paramPath;
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger step = new java.util.concurrent.atomic.AtomicInteger();   // 0 waiting, 1 running, 2 too late (refused), 3 taken
+        a.ui.post(() -> {
+            try {
+                if (!step.compareAndSet(0, 1) || activeInstance != a || a.isFinishing()) return;
+                ExitWatch.stopped();
+                dev.peanuts.launch.PlayTime.flush(a);
+                dev.peanuts.Companion.stop();
+                synchronized (GameActivity.class) {
+                    if (saveLock != null) { try { saveLock.close(); } catch (Exception ignored) { /* the process ends: the lock goes with it */ } saveLock = null; saveLocked = null; }
+                }
+                android.content.Intent cur = a.getIntent();
+                String card = cur.getStringExtra("peanuts_list_id");
+                int display = a.getDisplay() != null ? a.getDisplay().getDisplayId() : android.view.Display.DEFAULT_DISPLAY;
+                android.content.Intent sw = new android.content.Intent(a, ProgramSwitchActivity.class)
+                        .putExtra("old_pid", android.os.Process.myPid())
+                        .putExtra("card_id", card == null || card.isEmpty() ? cur.getStringExtra("title_id") : card)
+                        .putExtra("game", cur.getStringExtra("game"))
+                        .putExtra("to_program", index)
+                        .putExtra("display_id", display);
+                if (paramFile != null) sw.putExtra("param_file", paramFile);
+                for (String k : new String[] {"no_pause", "show_when_locked"}) if (cur.getBooleanExtra(k, false)) sw.putExtra(k, true);
+                String who = cur.getStringExtra(dev.peanuts.users.WhoPlays.EXTRA);
+                if (who != null) sw.putExtra(dev.peanuts.users.WhoPlays.EXTRA, who);   // the same player: the next program opens the same user's save
+                if (display == android.view.Display.DEFAULT_DISPLAY || !dev.peanuts.Screens.startOn(a, sw, display)) a.startActivity(sw);
+                a.finish();
+                a.overridePendingTransition(0, 0);
+                step.set(3);
+            } finally {
+                done.countDown();
+            }
+        });
+        try { done.await(3, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        if (step.compareAndSet(0, 2)) return false;   // the screen's thread never ran it: refused, and it will not run later
+        try { done.await(); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }   // running: its answer, however late
+        return step.get() == 3;
+    }
+
     private static SaveStore.Lock saveLock;
     private static File saveLocked;
     static File runSave() { return saveLocked; }   // PEANUTS: the save this game runs on, for the game menu's Back up the save (InGamePanel)
