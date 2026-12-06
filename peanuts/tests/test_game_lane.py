@@ -71,6 +71,16 @@ class Lane(unittest.TestCase):
         self.assertFalse(game_lane.rows_of({A}, [f'path\t{"0" * 32}\ttitle']))   # a build ID is no title ID
         self.assertTrue(game_lane.rows_of({A, B}, [f'x\t{A}', f'y\t{B.lower()}']))
 
+    def test_ledger_and_profile_option_rows(self):
+        # a game's own ledger row or profile option row counts only for pr_ready.py's split rule: in the game lane it is an engine file
+        # (a ledger row sets the option's class, which a maintainer reviews)
+        mine = f"@@ -272,0 +273 @@\n+    ('{A}', 'DM_X_SHADOWS', {{'class': 'repair', 'what': 'w', 'why': 'y', 'retire': 'r'}}),"
+        self.assertIsNone(game_lane.lane([row(f'dm/games/{A}/game.tsv'), row('dm/tools/docs_patches.py', mine)]))
+        opt = f"@@ -18,0 +19 @@\n+DM_X_SHADOWS\tswitch\tGame's ({A}) profile option: `1` writes words; a profile option, not read by the host"
+        self.assertIsNone(game_lane.lane([row(f'dm/games/{A}/game.tsv'), row('docs/env_switches.tsv', opt)]))
+        adv = f"@@ -149,0 +150 @@\n+DM_X_SHADOWS\tinternal\tGame\t\t\ttext\t\t\tboth\t\t\t\t{A}\t\tprofile option applied by the rewriter, not read by the host"
+        self.assertIsNone(game_lane.lane([row(f'dm/games/{A}/game.tsv'), row('docs/advanced_settings.tsv', adv)]))
+
     def test_kit_index_games(self):
         index = f'# build kit index\tformat 1\tapp 0.1.11\n{A}\tGame\t1\n{B.lower()}\tOther\t2\n\n'
         self.assertEqual(game_lane.index_games(index), {A, B})

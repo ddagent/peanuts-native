@@ -14,7 +14,9 @@ game's named authors, checked per game (.github/workflows/game-lane.yml), landed
 A game's own files are dm/games/<title ID>/ and its kit notes, peanuts/kits/games/<title ID>.tsv and peanuts/kits/mods/<title ID>-<port>.tsv. A game-lane
 pull request may also change the game's row in the games table (dm/games/README.md: every changed line names the title ID) and the patches index
 dm/tools/docs_patches.py writes (docs/agents/game-patches.md), and rows of a shared per-game list (GAME_LISTS: peanuts/game-ids-allowlist.tsv,
-peanuts/aspect-tested.tsv) when every changed row names the game and no other. pr_ready.py's split rule uses the same definition of a game's own files.
+peanuts/aspect-tested.tsv) when every changed row names the game and no other. pr_ready.py's split rule uses the same definition of a game's own files,
+and for that rule only it also counts the game's one-line ledger rows of dm/tools/docs_patches.py and its profile option rows of docs/env_switches.tsv and
+docs/advanced_settings.tsv (pr_ready.SPLIT_ROWS). The game lane does not: a ledger row sets the option's class, which a maintainer reviews.
 """
 import argparse
 import datetime

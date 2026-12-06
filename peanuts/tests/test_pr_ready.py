@@ -746,6 +746,36 @@ class PrReady(unittest.TestCase):
         self.commit('a header line changed')
         self.assertIn(f'split: engine change ({tested}) with the profile of {gid}', self.run_it()[1])
 
+    def test_ledger_and_profile_option_rows(self):
+        gid, other = '0100ACD0163D0000', '0100ACD0163D0001'
+        led, sw = 'dm/tools/docs_patches.py', 'docs/env_switches.tsv'
+        ledger = lambda *rows: 'OPTION_LEDGER = [   # (title ID, row, entry)\n' + ''.join(f"    ('{g}', '{k}', {{'class': 'choice', 'what': 'w', 'why': 'y'}}),\n" for g, k in rows) + ']\n'
+        table = lambda *rows: 'name\tclass\tmeaning\n' + ''.join(f"{k}\tswitch\t{m}\n" for k, m in rows)
+        self.write(led, ledger((other, 'DM_O')))
+        self.write(sw, table(('DM_O', 'another switch')))
+        adv = lambda *rows: 'name\ttier\tgames\treason\n' + ''.join(f'{k}\tinternal\t{g}\tprofile option applied by the rewriter, not read by the host\n' for k, g in rows)
+        self.write('docs/advanced_settings.tsv', adv(('DM_O', other)))
+        self.profile_at_base()
+        self.write(f'dm/games/{gid}/game.tsv', 'name\tGame\noption\tDM_G_SHADOWS\tShadows\tFewer shadows.\trestart\n')
+        self.write(led, ledger((other, 'DM_O'), (gid, 'DM_G_SHADOWS')))
+        self.write(sw, table(('DM_G_SHADOWS', f"Game's ({gid}) profile option: `1` writes words; a profile option, not read by the host"), ('DM_O', 'another switch')))
+        self.write('docs/advanced_settings.tsv', adv(('DM_G_SHADOWS', gid), ('DM_O', other)))
+        self.commit('a profile option with its ledger row and its switch rows')
+        must = self.run_it()[1]
+        self.assertNotIn('split', must)   # rows naming only this pull request's game are its own
+        self.write(led, ledger((gid, 'DM_G_SHADOWS')))
+        self.commit("and another game's ledger row out")
+        self.assertIn(f'split: engine change ({led}) with the profile of {gid}', self.run_it()[1])
+        self.git('reset', '-q', '--hard', 'HEAD~1')
+        self.write(sw, table(('DM_G_SHADOWS', f"Game's ({gid}) profile option: `1` writes words; a profile option, not read by the host"), ('DM_O', 'another switch'),
+                             ('DM_H', f'`=1` the host waits (seen in {gid})')))
+        self.commit('and a switch the host reads')
+        self.assertIn('split: new switch DM_H with the profile', self.run_it()[1])
+        sys.path.insert(0, str(SCRIPT.parent))
+        import pr_ready
+        self.assertFalse(pr_ready.ledger_rows_of({gid}, []))
+        self.assertFalse(pr_ready.ledger_rows_of({gid}, [f"OPTION_CLASSES = ('choice', 'repair')  # {gid}"]))   # code that names the game is no ledger row
+
     def test_route_keys_are_the_harness_keys(self):
         sys.path.insert(0, str(SCRIPT.parent))
         import pr_ready

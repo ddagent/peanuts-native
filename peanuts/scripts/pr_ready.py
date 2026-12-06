@@ -24,8 +24,10 @@ Must fix (exit 1):
               lock and headers, a game added to nxGames or a profile's readiness.tsv (both put the game in the default APK); an issue form changed together
               with peanuts/scripts/issue_forms.py, which writes it, is a warning
   split       a new env switch or [auto] rule together with a game profile; any engine change together with a game profile (engine: every file that is
-              not a game's own, game_lane.py, not docs (.md) and not a test; a shared per-game list such as peanuts/game-ids-allowlist.tsv counts as the
-              game's own when every changed row names only the pull request's games). Migration notes instead, with the label migration (above)
+              not a game's own, game_lane.py, not docs (.md) and not a test; a shared per-game list such as peanuts/game-ids-allowlist.tsv, and for this
+              rule only (not the game lane) a one-line ledger row of dm/tools/docs_patches.py and a profile option's row of docs/env_switches.tsv or
+              docs/advanced_settings.tsv, count as the game's own when every changed row names only the pull request's games). Migration notes instead,
+              with the label migration (above)
   profile     the rules a game profile is held to (CONTRIBUTING.md, "The profile rules"). A new profile meets all of them, a changed one those of what it
               changes. A recommend row without a comment above it citing README.md or docs/reference, a build row with an empty or '?' display version,
               iOS-only or unknown game.tsv keys (pad_layout, pso_mtl4, pso_gpu, present_snap, enc_thread, zip_store .metallib), a package that is not the
@@ -95,6 +97,10 @@ DEPENDS_ON = re.compile(r'(?i)\bdepends\s+on\s*:\s*#\d+')
 MIGRATION_LABEL = 'migration'   # set only by a maintainer: GitHub lets no one else label a pull request
 IDENTICAL = re.compile(r'(?im)^[\s>*-]*identical output\s*:\s*\S')   # the migration's proof, in its body
 KIT_NEXT = 'add its next version on top'   # the kit notes finding a migration turns into a note
+LEDGER = 'dm/tools/docs_patches.py'   # its OPTION_LEDGER / PATCH_LEDGER: every profile's option and patch rows need one row each there (ledger_errors)
+ADVANCED = 'docs/advanced_settings.tsv'   # a profile option's row there: internal, "profile option applied by the rewriter, not read by the host"
+LEDGER_ROW = re.compile(r"\s*\('(0[0-9A-Fa-f]{15})', ")   # a one-line ledger row: (title ID, row or what, entry),
+PROFILE_OPTION = ('a profile option, not read by the host', 'profile option applied by the rewriter, not read by the host')   # SWITCHES, ADVANCED
 # iOS/Mac-only game.tsv keys unused on Android (CONTRIBUTING.md, "The profile")
 IOS_ONLY_KEYS = {'pad_layout', 'pso_mtl4', 'pso_gpu', 'present_snap', 'enc_thread'}
 # fallback keys for synthetic repos without dm/games/README.md or dm/games/game.py; live runs also read both at <head>
@@ -457,13 +463,30 @@ def game_findings(mb, head, gid, paths, files, release):
     return fix, warn
 
 
+def ledger_rows_of(games, lines):
+    """Whether every changed line of docs_patches.py is a one-line OPTION_LEDGER / PATCH_LEDGER row of one of these games that names no other title ID.
+    False with no line"""
+    return sibling('game_lane').rows_of(games, lines) and all(LEDGER_ROW.match(l) for l in lines)
+
+
+def option_rows_of(games, lines):
+    """Whether every changed row of docs/env_switches.tsv or docs/advanced_settings.tsv is a profile option's (PROFILE_OPTION, its meaning text) that names
+    one of these games and no other title ID"""
+    return sibling('game_lane').rows_of(games, lines) and all(any(m in l for m in PROFILE_OPTION) for l in lines)
+
+
+SPLIT_ROWS = {LEDGER: ledger_rows_of, SWITCHES: option_rows_of, ADVANCED: option_rows_of}   # a game's own rows for the split rule only, not the game lane
+
+
 def engine_paths(paths, files, switches, profiles=()):
     """The engine files a change touches, deleted ones too: every file that is not a game's own (game_lane.py), not docs and not a test. shader_split.py has its
-    own warning, and the switch table and the [auto] rules their own finding when they add a switch. A shared per-game list (game_lane.GAME_LISTS) is the
-    games' own when every row the change adds or takes out names only games of this pull request (profiles)"""
+    own warning, and the switch table and the [auto] rules their own finding when they add a switch. A shared per-game list (game_lane.GAME_LISTS), and for
+    this rule only the ledger rows of docs_patches.py and the profile options' rows of the switch tables (SPLIT_ROWS), are the games' own when every row the
+    change adds or takes out names only games of this pull request (profiles)"""
     game_lane = sibling('game_lane')
     skip = {SPLIT_READER} | ({SWITCHES, AUTO_RULES} if switches else set())
-    own_rows = lambda p: p in game_lane.GAME_LISTS and p in files and game_lane.rows_of(set(profiles), [t for _, t in files[p][1]] + files[p][2])
+    rows = {**{p: game_lane.rows_of for p in game_lane.GAME_LISTS}, **SPLIT_ROWS}
+    own_rows = lambda p: p in rows and p in files and rows[p](set(profiles), [t for _, t in files[p][1]] + files[p][2])
     return [p for p in dict.fromkeys(list(paths) + list(files)) if not game_lane.game_of(p) and not DOC.search(p) and not TESTS.search(p) and p not in skip
             and not own_rows(p)]
 
@@ -574,7 +597,8 @@ def diff_findings(base, head, index=None):
         warn.append(('split', f'{SPLIT_READER} with the profile of {", ".join(profiles)}: fine beside it when the new reader runs only on its own file'
                               ' magic; a change to other games\' splits is its own PR first'))
     old = {t.split('\t', 1)[0] for t in files.get('docs/env_switches.tsv', ([], [], []))[2]}
-    switches = [t.split('\t', 1)[0] for _, t in files.get('docs/env_switches.tsv', ([], [], []))[1] if t.split('\t', 1)[0] not in old]
+    switches = [t.split('\t', 1)[0] for _, t in files.get('docs/env_switches.tsv', ([], [], []))[1] if t.split('\t', 1)[0] not in old
+                and not (profiles and option_rows_of(set(profiles), [t]))]   # a profile option's row of this pull request's game is its own
     if AUTO_RULES in paths: switches.append('[auto] rules in ' + AUTO_RULES)
     if switches and profiles:
         fix.append(('split', f'new switch {", ".join(switches)} with the profile of {", ".join(profiles)}: the switch is its own PR (off by default, its docs rows'
