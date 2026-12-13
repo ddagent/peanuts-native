@@ -112,7 +112,6 @@ final class CompanionPage {
         root.addView(textRoot, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         auxSurface = new SurfaceView(getContext());
         auxSurface.setVisibility(View.GONE);
-        auxSurface.setOnTouchListener(this::onDualTouch);
         auxSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) { auxSet(h.getSurface()); }
             @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { auxSet(h.getSurface()); }
@@ -188,28 +187,6 @@ final class CompanionPage {
     private void applyBrightness(float value) {
         WindowManager.LayoutParams p = getWindow().getAttributes();
         if (p.screenBrightness != value) { p.screenBrightness = value; getWindow().setAttributes(p); }
-    }
-
-    private boolean onDualTouch(View v, MotionEvent e) {
-        int vw = v.getWidth(), vh = v.getHeight();
-        if (vw <= 0 || vh <= 0) return false;
-        // Active 4:3 picture rect centered inside the SurfaceView (matches vka_fit_rect(ew, eh, 1440, 1080))
-        float rw = vw, rh = vh;
-        if (vw * 3 > vh * 4) rw = vh * 4.0f / 3.0f; else rh = vw * 3.0f / 4.0f;
-        float ox = (vw - rw) * 0.5f, oy = (vh - rh) * 0.5f;
-        int action = e.getActionMasked();
-        boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE;
-        boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL;
-        if (!down && !up) return true;
-        int idx = action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP ? e.getActionIndex() : -1;
-        for (int i = 0; i < e.getPointerCount(); i++) {
-            if (idx >= 0 && i != idx) continue;
-            float u = (e.getX(i) - ox) / rw, vv = (e.getY(i) - oy) / rh;
-            if (down && (u < 0f || u >= 1f || vv < 0f || vv >= 1f)) continue;
-            try { Bridge.dualTouch(e.getPointerId(i), Math.max(0f, Math.min(0.9999f, u)), Math.max(0f, Math.min(0.9999f, vv)), down); }
-            catch (UnsatisfiedLinkError ignored) { }
-        }
-        return true;
     }
 
     /** Whether this page has a screen of its own (the second screen, or the device's screen while the game is on another): only there does the bottom screen

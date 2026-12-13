@@ -4,11 +4,9 @@
 #include "../gfx/vk_android/vka.h"
 #include "../gfx/vk_android/vka_present_rot.h"
 #include "../gfx/vk_android/vka_present_fit.h"
-#include "../host/front.h"
 #include <android/native_window.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -58,7 +56,7 @@ static struct {
     int top_fx;
 } g_rec;
 
-static uint64_t g_latch_main_ds, g_latch_main_ui, g_latch_sub_ui, g_latch_bat_bg;
+static uint64_t g_latch_main_ds, g_latch_main_ui, g_latch_sub_ui;
 static pthread_mutex_t g_dmu = PTHREAD_MUTEX_INITIALIZER;
 static dual_frame g_ring[DUAL_PQ];
 static dual_frame g_slot[DUAL_NFRAME];   // owned by the present thread's main slot k
@@ -171,23 +169,14 @@ void pn_dual_frame_fill(uint64_t ticket) {
         int si = 1 - mi;
         g_latch_main_ui = g_rec.pair[mi].ui->serial;
         g_latch_sub_ui  = g_rec.pair[si].ui->serial;
-        if (g_latch_main_ds != g_rec.pair[mi].ds->serial) {
-            g_latch_main_ds = g_rec.pair[mi].ds->serial;
-            VLOG("dual_rtt: locked Top=(ds %llu %ux%u + ui %llu %ux%u) Bottom=(ds %llu %ux%u + ui %llu %ux%u) blend=%d(%d,%d)",
-                 (unsigned long long)g_rec.pair[mi].ds->serial, g_rec.pair[mi].ds->w, g_rec.pair[mi].ds->h,
-                 (unsigned long long)g_rec.pair[mi].ui->serial, g_rec.pair[mi].ui->w, g_rec.pair[mi].ui->h,
-                 (unsigned long long)g_rec.pair[si].ds->serial, g_rec.pair[si].ds->w, g_rec.pair[si].ds->h,
-                 (unsigned long long)g_rec.pair[si].ui->serial, g_rec.pair[si].ui->w, g_rec.pair[si].ui->h,
-                 g_rec.ui_blend_en, g_rec.ui_src_rgb, g_rec.ui_dst_rgb);
-        }
+        g_latch_main_ds = g_rec.pair[mi].ds->serial;
         out.main_ds = vka_tex_ref(g_rec.pair[mi].ds);
         out.main_ui = vka_tex_ref(g_rec.pair[mi].ui);
         out.sub_ds  = vka_tex_ref(g_rec.pair[si].ds);
         out.sub_ui  = vka_tex_ref(g_rec.pair[si].ui);
         out.active  = (out.main_ds && out.main_ui && out.sub_ds && out.sub_ui) ? 1 : 0;
-        // NVN_BLEND_FUNC_ONE = 2 (premultiplied), NVN_BLEND_FUNC_SRC_ALPHA = 5 (straight alpha). Live override: PN_DUAL_BLEND=0|1.
-        int ov = VKA_ENV("PN_DUAL_BLEND", -1);
-        out.premul = ov >= 0 ? (ov != 0) : (g_rec.ui_blend_en && g_rec.ui_src_rgb == 2);
+        // NVN_BLEND_FUNC_ONE = 2 (premultiplied), NVN_BLEND_FUNC_SRC_ALPHA = 5 (straight alpha).
+        out.premul = g_rec.ui_blend_en && g_rec.ui_src_rgb == 2;
         if (!out.active) df_drop(&out);
     } else if (g_rec.n1440 >= 2 && g_rec.extra_after < 6) {
         // Battle / 3D-RTT mode: Top = (1440x1080 3D battle RT e.g. 65) + RTOMainUI (122), Bottom = RTOSubUI (124) (+ optional 512x384).
@@ -222,23 +211,12 @@ void pn_dual_frame_fill(uint64_t ticket) {
         if (mui && sui) {
             if (!mbg && g_rec.npairs == 1 && g_rec.pair[0].ui == mui) mbg = g_rec.pair[0].ds;
             if (!sbg && g_rec.npairs == 1 && g_rec.pair[0].ui == sui) sbg = g_rec.pair[0].ds;
-            uint64_t bgs = mbg ? mbg->serial : 0;
-            if (g_latch_bat_bg != bgs || bgs == 0) {
-                if (g_latch_bat_bg != (bgs ? bgs : 1)) {
-                    g_latch_bat_bg = bgs ? bgs : 1;
-                    VLOG("dual_rtt: battle 3D-RTT Top=(bg %llu + ui %llu) Bottom=(bg %llu + ui %llu) blend=%d(%d,%d)",
-                         (unsigned long long)bgs, (unsigned long long)mui->serial,
-                         (unsigned long long)(sbg ? sbg->serial : 0), (unsigned long long)sui->serial,
-                         g_rec.ui_blend_en, g_rec.ui_src_rgb, g_rec.ui_dst_rgb);
-                }
-            }
             out.main_ds = mbg ? vka_tex_ref(mbg) : NULL;
             out.main_ui = vka_tex_ref(mui);
             out.sub_ds  = sbg ? vka_tex_ref(sbg) : NULL;
             out.sub_ui  = vka_tex_ref(sui);
             out.active  = (out.main_ui && out.sub_ui) ? 1 : 0;
-            int ov = VKA_ENV("PN_DUAL_BLEND", -1);
-            out.premul = ov >= 0 ? (ov != 0) : (g_rec.ui_blend_en && g_rec.ui_src_rgb == 2);
+            out.premul = g_rec.ui_blend_en && g_rec.ui_src_rgb == 2;
             if (!out.active) df_drop(&out);
         }
     }
@@ -246,22 +224,8 @@ void pn_dual_frame_fill(uint64_t ticket) {
         out.comp_img = vka_tex_ref(g_rec.comp_img);
         if (out.comp_img) {
             out.top_from_comp = 1;
-            // Default Switch Big-Top-Right layout (Bottom 0..480, Top 480..1920); optional live override PN_DUAL_TRANSITION_UV=u0,v0,du,dv.
+            // Default Switch Big-Top-Right layout (Bottom 0..480, Top 480..1920).
             out.top_uv[0] = 480.0f / 1920.0f; out.top_uv[1] = 0.0f; out.top_uv[2] = 1440.0f / 1920.0f; out.top_uv[3] = 1.0f;
-            char ub[64] = {0};
-            if (vka_env_str("PN_DUAL_TRANSITION_UV", ub, sizeof ub) && ub[0]) {
-                float u0, v0, du, dv;
-                if (sscanf(ub, "%f,%f,%f,%f", &u0, &v0, &du, &dv) == 4 && du > 0.f && dv > 0.f) {
-                    out.top_uv[0] = u0; out.top_uv[1] = v0; out.top_uv[2] = du; out.top_uv[3] = dv;
-                }
-            }
-            static int fx_logged;
-            if (!fx_logged) {
-                fx_logged = 1;
-                VLOG("dual_rtt: encounter transition FX active (comp=%llu uv=%.3f,%.3f,%.3f,%.3f)",
-                     (unsigned long long)out.comp_img->serial,
-                     out.top_uv[0], out.top_uv[1], out.top_uv[2], out.top_uv[3]);
-            }
         }
     }
     memset(&g_rec, 0, sizeof g_rec);
@@ -295,8 +259,7 @@ int pn_dual_take(uint64_t ticket, unsigned k) {
         df_drop(&g_slot[k]);
     }
     atomic_store_explicit(&g_dual_active, g_slot[k].active, memory_order_relaxed);
-    int sov = VKA_ENV("PN_DUAL_SWAP", -1);
-    g_slot[k].swapped = sov >= 0 ? (sov != 0) : atomic_load_explicit(&g_swap_toggle, memory_order_relaxed);
+    g_slot[k].swapped = atomic_load_explicit(&g_swap_toggle, memory_order_relaxed);
     static int last_active = -1;
     if (g_slot[k].active != last_active) {
         last_active = g_slot[k].active;
@@ -306,22 +269,6 @@ int pn_dual_take(uint64_t ticket, unsigned k) {
 }
 
 // ---------- Shared Vulkan dynamic-rendering 2-layer composite pipeline ----------
-#define DK_FNS(X) X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) \
-    X(vkDestroyPipeline) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) \
-    X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw)
-static struct { DK_FNS(VKA_DECL) } dk;
-
-static int dk_load(void) {
-    static int ok = -1;
-    if (ok >= 0) return ok;
-#define DK_LOAD(f) dk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f); if (!dk.f) { VRED("dual_rtt: no %s", #f); return ok = 0; }
-    DK_FNS(DK_LOAD)
-#undef DK_LOAD
-    if (vk.vkCreateShaderModule) dk.vkCreateShaderModule = vk.vkCreateShaderModule;
-    if (vk.vkCreateGraphicsPipelines) dk.vkCreateGraphicsPipelines = vk.vkCreateGraphicsPipelines;
-    return ok = 1;
-}
-
 // Exact IEC 61966-2-1 linear->sRGB fragment shader for linear 1440x1080 3D battle RTTs (e.g. RE Engine RT 65).
 // Rebuilt byte-for-byte from the GLSL below with the NDK's glslc (same convention as vka_present_rot.h):
 //   glslc -O --target-env=vulkan1.1 -mfmt=num dual_srgb.frag -o -
@@ -338,76 +285,30 @@ static int dk_load(void) {
 //   dual_srgb.frag:     o = vec4(mix(lo, hi, greaterThan(c, vec3(0.0031308))), s.a);
 //   dual_srgb.frag: }
 static const uint32_t dual_srgb_frag[] = {
-0x07230203,0x00010300,0x000d000a,0x00000047,
-0x00000000,0x00020011,0x00000001,0x0006000b,
-0x00000001,0x4c534c47,0x6474732e,0x3035342e,
-0x00000000,0x0003000e,0x00000000,0x00000001,
-0x0007000f,0x00000004,0x00000004,0x6e69616d,
-0x00000000,0x00000011,0x00000030,0x00030010,
-0x00000004,0x00000007,0x00040047,0x0000000d,
-0x00000022,0x00000000,0x00040047,0x0000000d,
-0x00000021,0x00000000,0x00040047,0x00000011,
-0x0000001e,0x00000000,0x00040047,0x00000030,
-0x0000001e,0x00000000,0x00020013,0x00000002,
-0x00030021,0x00000003,0x00000002,0x00030016,
-0x00000006,0x00000020,0x00040017,0x00000007,
-0x00000006,0x00000004,0x00090019,0x0000000a,
-0x00000006,0x00000001,0x00000000,0x00000000,
-0x00000000,0x00000001,0x00000000,0x0003001b,
-0x0000000b,0x0000000a,0x00040020,0x0000000c,
-0x00000000,0x0000000b,0x0004003b,0x0000000c,
-0x0000000d,0x00000000,0x00040017,0x0000000f,
-0x00000006,0x00000002,0x00040020,0x00000010,
-0x00000001,0x0000000f,0x0004003b,0x00000010,
-0x00000011,0x00000001,0x00040017,0x00000014,
-0x00000006,0x00000003,0x0004002b,0x00000006,
-0x00000019,0x00000000,0x0004002b,0x00000006,
-0x0000001a,0x3f800000,0x0004002b,0x00000006,
-0x00000020,0x414eb852,0x0004002b,0x00000006,
-0x00000023,0x3f870a3d,0x0004002b,0x00000006,
-0x00000025,0x3727c5ac,0x0006002c,0x00000014,
-0x00000026,0x00000025,0x00000025,0x00000025,
-0x0004002b,0x00000006,0x00000028,0x3ed55555,
-0x0006002c,0x00000014,0x00000029,0x00000028,
-0x00000028,0x00000028,0x0004002b,0x00000006,
-0x0000002c,0x3d6147ae,0x00040020,0x0000002f,
-0x00000003,0x00000007,0x0004003b,0x0000002f,
-0x00000030,0x00000003,0x0004002b,0x00000006,
-0x00000034,0x3b4d2e1c,0x0006002c,0x00000014,
-0x00000035,0x00000034,0x00000034,0x00000034,
-0x00020014,0x00000036,0x00040017,0x00000037,
-0x00000036,0x00000003,0x0006002c,0x00000014,
-0x00000044,0x00000019,0x00000019,0x00000019,
-0x0006002c,0x00000014,0x00000045,0x0000001a,
-0x0000001a,0x0000001a,0x0006002c,0x00000014,
-0x00000046,0x0000002c,0x0000002c,0x0000002c,
-0x00050036,0x00000002,0x00000004,0x00000000,
-0x00000003,0x000200f8,0x00000005,0x0004003d,
-0x0000000b,0x0000000e,0x0000000d,0x0004003d,
-0x0000000f,0x00000012,0x00000011,0x00050057,
-0x00000007,0x00000013,0x0000000e,0x00000012,
-0x0008004f,0x00000014,0x00000018,0x00000013,
-0x00000013,0x00000000,0x00000001,0x00000002,
-0x0008000c,0x00000014,0x0000001d,0x00000001,
-0x0000002b,0x00000018,0x00000044,0x00000045,
-0x0005008e,0x00000014,0x00000021,0x0000001d,
-0x00000020,0x0007000c,0x00000014,0x00000027,
-0x00000001,0x00000028,0x0000001d,0x00000026,
-0x0007000c,0x00000014,0x0000002a,0x00000001,
-0x0000001a,0x00000027,0x00000029,0x0005008e,
-0x00000014,0x0000002b,0x0000002a,0x00000023,
-0x00050083,0x00000014,0x0000002e,0x0000002b,
-0x00000046,0x000500ba,0x00000037,0x00000038,
-0x0000001d,0x00000035,0x000600a9,0x00000014,
-0x00000039,0x00000038,0x0000002e,0x00000021,
-0x00050051,0x00000006,0x0000003e,0x00000013,
-0x00000003,0x00050051,0x00000006,0x0000003f,
-0x00000039,0x00000000,0x00050051,0x00000006,
-0x00000040,0x00000039,0x00000001,0x00050051,
-0x00000006,0x00000041,0x00000039,0x00000002,
-0x00070050,0x00000007,0x00000042,0x0000003f,
-0x00000040,0x00000041,0x0000003e,0x0003003e,
-0x00000030,0x00000042,0x000100fd,0x00010038
+    0x07230203, 0x00010300, 0x000d000a, 0x00000047, 0x00000000, 0x00020011, 0x00000001, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
+    0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0007000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000011, 0x00000030, 0x00030010,
+    0x00000004, 0x00000007, 0x00040047, 0x0000000d, 0x00000022, 0x00000000, 0x00040047, 0x0000000d, 0x00000021, 0x00000000, 0x00040047, 0x00000011,
+    0x0000001e, 0x00000000, 0x00040047, 0x00000030, 0x0000001e, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+    0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x00090019, 0x0000000a, 0x00000006, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000001, 0x00000000, 0x0003001b, 0x0000000b, 0x0000000a, 0x00040020, 0x0000000c, 0x00000000, 0x0000000b, 0x0004003b, 0x0000000c,
+    0x0000000d, 0x00000000, 0x00040017, 0x0000000f, 0x00000006, 0x00000002, 0x00040020, 0x00000010, 0x00000001, 0x0000000f, 0x0004003b, 0x00000010,
+    0x00000011, 0x00000001, 0x00040017, 0x00000014, 0x00000006, 0x00000003, 0x0004002b, 0x00000006, 0x00000019, 0x00000000, 0x0004002b, 0x00000006,
+    0x0000001a, 0x3f800000, 0x0004002b, 0x00000006, 0x00000020, 0x414eb852, 0x0004002b, 0x00000006, 0x00000023, 0x3f870a3d, 0x0004002b, 0x00000006,
+    0x00000025, 0x3727c5ac, 0x0006002c, 0x00000014, 0x00000026, 0x00000025, 0x00000025, 0x00000025, 0x0004002b, 0x00000006, 0x00000028, 0x3ed55555,
+    0x0006002c, 0x00000014, 0x00000029, 0x00000028, 0x00000028, 0x00000028, 0x0004002b, 0x00000006, 0x0000002c, 0x3d6147ae, 0x00040020, 0x0000002f,
+    0x00000003, 0x00000007, 0x0004003b, 0x0000002f, 0x00000030, 0x00000003, 0x0004002b, 0x00000006, 0x00000034, 0x3b4d2e1c, 0x0006002c, 0x00000014,
+    0x00000035, 0x00000034, 0x00000034, 0x00000034, 0x00020014, 0x00000036, 0x00040017, 0x00000037, 0x00000036, 0x00000003, 0x0006002c, 0x00000014,
+    0x00000044, 0x00000019, 0x00000019, 0x00000019, 0x0006002c, 0x00000014, 0x00000045, 0x0000001a, 0x0000001a, 0x0000001a, 0x0006002c, 0x00000014,
+    0x00000046, 0x0000002c, 0x0000002c, 0x0000002c, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0004003d,
+    0x0000000b, 0x0000000e, 0x0000000d, 0x0004003d, 0x0000000f, 0x00000012, 0x00000011, 0x00050057, 0x00000007, 0x00000013, 0x0000000e, 0x00000012,
+    0x0008004f, 0x00000014, 0x00000018, 0x00000013, 0x00000013, 0x00000000, 0x00000001, 0x00000002, 0x0008000c, 0x00000014, 0x0000001d, 0x00000001,
+    0x0000002b, 0x00000018, 0x00000044, 0x00000045, 0x0005008e, 0x00000014, 0x00000021, 0x0000001d, 0x00000020, 0x0007000c, 0x00000014, 0x00000027,
+    0x00000001, 0x00000028, 0x0000001d, 0x00000026, 0x0007000c, 0x00000014, 0x0000002a, 0x00000001, 0x0000001a, 0x00000027, 0x00000029, 0x0005008e,
+    0x00000014, 0x0000002b, 0x0000002a, 0x00000023, 0x00050083, 0x00000014, 0x0000002e, 0x0000002b, 0x00000046, 0x000500ba, 0x00000037, 0x00000038,
+    0x0000001d, 0x00000035, 0x000600a9, 0x00000014, 0x00000039, 0x00000038, 0x0000002e, 0x00000021, 0x00050051, 0x00000006, 0x0000003e, 0x00000013,
+    0x00000003, 0x00050051, 0x00000006, 0x0000003f, 0x00000039, 0x00000000, 0x00050051, 0x00000006, 0x00000040, 0x00000039, 0x00000001, 0x00050051,
+    0x00000006, 0x00000041, 0x00000039, 0x00000002, 0x00070050, 0x00000007, 0x00000042, 0x0000003f, 0x00000040, 0x00000041, 0x0000003e, 0x0003003e,
+    0x00000030, 0x00000042, 0x000100fd, 0x00010038
 };
 typedef struct {
     int state;
@@ -432,8 +333,8 @@ static VkResult dp_make_pipe(VkPipelineLayout lay, VkFormat fmt, int blend_mode,
     VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = blend_mode == 3 ? sizeof dual_srgb_frag : sizeof vka_rot_frag,
         .pCode = blend_mode == 3 ? dual_srgb_frag : vka_rot_frag};
-    VkResult r = dk.vkCreateShaderModule(V.dev, &mv, NULL, &sm[0]);
-    if (!r) r = dk.vkCreateShaderModule(V.dev, &mf, NULL, &sm[1]);
+    VkResult r = vk.vkCreateShaderModule(V.dev, &mv, NULL, &sm[0]);
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mf, NULL, &sm[1]);
     VkPipelineShaderStageCreateInfo st[2] = {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = sm[0], .pName = "main"},
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = sm[1], .pName = "main"}
@@ -458,8 +359,8 @@ static VkResult dp_make_pipe(VkPipelineLayout lay, VkFormat fmt, int blend_mode,
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st,
         .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
         .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = lay};
-    if (!r) r = dk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, out);
-    for (int i = 0; i < 2; i++) if (sm[i]) dk.vkDestroyShaderModule(V.dev, sm[i], NULL);
+    if (!r) r = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, out);
+    for (int i = 0; i < 2; i++) if (sm[i]) vk.vkDestroyShaderModule(V.dev, sm[i], NULL);
     return r;
 }
 
@@ -467,7 +368,6 @@ static int dp_ready(dual_pipe *p, VkFormat fmt) {
     if (p->state > 0 && p->fmt == fmt) return 1;
     if (p->state < 0) return 0;
     if (!p->state) {
-        if (!dk_load()) { p->state = -1; return 0; }
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
         VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)};
@@ -478,7 +378,7 @@ static int dp_ready(dual_pipe *p, VkFormat fmt) {
         VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &p->dsl);
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &p->dsl,
             .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
-        if (!r) r = dk.vkCreatePipelineLayout(V.dev, &li, NULL, &p->lay);
+        if (!r) r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &p->lay);
         if (!r) r = vk.vkCreateDescriptorPool(V.dev, &pi, NULL, &p->pool);
         VkDescriptorSetLayout dsls[DUAL_NFRAME * 2];
         for (int i = 0; i < DUAL_NFRAME * 2; i++) dsls[i] = p->dsl;
@@ -494,10 +394,10 @@ static int dp_ready(dual_pipe *p, VkFormat fmt) {
     }
     if (p->pipe_opaque) {
         vka_queue_idle();
-        dk.vkDestroyPipeline(V.dev, p->pipe_opaque, NULL); p->pipe_opaque = VK_NULL_HANDLE;
-        if (p->pipe_opaque_srgb) { dk.vkDestroyPipeline(V.dev, p->pipe_opaque_srgb, NULL); p->pipe_opaque_srgb = VK_NULL_HANDLE; }
-        if (p->pipe_straight) { dk.vkDestroyPipeline(V.dev, p->pipe_straight, NULL); p->pipe_straight = VK_NULL_HANDLE; }
-        if (p->pipe_premul)   { dk.vkDestroyPipeline(V.dev, p->pipe_premul, NULL);   p->pipe_premul   = VK_NULL_HANDLE; }
+        vk.vkDestroyPipeline(V.dev, p->pipe_opaque, NULL); p->pipe_opaque = VK_NULL_HANDLE;
+        if (p->pipe_opaque_srgb) { vk.vkDestroyPipeline(V.dev, p->pipe_opaque_srgb, NULL); p->pipe_opaque_srgb = VK_NULL_HANDLE; }
+        if (p->pipe_straight) { vk.vkDestroyPipeline(V.dev, p->pipe_straight, NULL); p->pipe_straight = VK_NULL_HANDLE; }
+        if (p->pipe_premul)   { vk.vkDestroyPipeline(V.dev, p->pipe_premul, NULL);   p->pipe_premul   = VK_NULL_HANDLE; }
     }
     VkResult r = dp_make_pipe(p->lay, fmt, 0, &p->pipe_opaque);
     if (!r) r = dp_make_pipe(p->lay, fmt, 3, &p->pipe_opaque_srgb);
@@ -576,19 +476,19 @@ static int dual_draw_pair(dual_pipe *p, VkCommandBuffer cb, VkImage dst_img, VkI
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, ext}, .layerCount = 1,
         .colorAttachmentCount = 1, .pColorAttachments = &ca};
     vk.vkCmdBeginRendering(cb, &ri);
-    dk.vkCmdPushConstants(cb, p->lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
-    dk.vkCmdSetViewport(cb, 0, 1, &v);
-    dk.vkCmdSetScissor(cb, 0, 1, &sc);
+    vk.vkCmdPushConstants(cb, p->lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+    vk.vkCmdSetViewport(cb, 0, 1, &v);
+    vk.vkCmdSetScissor(cb, 0, 1, &sc);
     if (v_ds) {
-        int srgb_bg = ds && ds->w == 1440 && ds->h == 1080 && VKA_ENV("PN_DUAL_3D_SRGB", 1);
-        dk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, srgb_bg ? p->pipe_opaque_srgb : p->pipe_opaque);
-        dk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->lay, 0, 1, &p->set[k][0], 0, NULL);
-        dk.vkCmdDraw(cb, 3, 1, 0, 0);
+        int srgb_bg = ds && ds->w == 1440 && ds->h == 1080;
+        vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, srgb_bg ? p->pipe_opaque_srgb : p->pipe_opaque);
+        vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->lay, 0, 1, &p->set[k][0], 0, NULL);
+        vk.vkCmdDraw(cb, 3, 1, 0, 0);
     }
     if (v_ui) {
-        dk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, v_ds ? (premul ? p->pipe_premul : p->pipe_straight) : p->pipe_opaque);
-        dk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->lay, 0, 1, &p->set[k][1], 0, NULL);
-        dk.vkCmdDraw(cb, 3, 1, 0, 0);
+        vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, v_ds ? (premul ? p->pipe_premul : p->pipe_straight) : p->pipe_opaque);
+        vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->lay, 0, 1, &p->set[k][1], 0, NULL);
+        vk.vkCmdDraw(cb, 3, 1, 0, 0);
     }
     vk.vkCmdEndRendering(cb);
     vka_img_barrier(cb, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -687,19 +587,9 @@ static int aux_swap_create(void) {
         .imageFormat = pick.format, .imageColorSpace = pick.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = pre, .compositeAlpha = ca,
-        .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE, .oldSwapchain = g_aswap};
-    if (g_aswap) aux_wait_all();
+        .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE};   // every caller ran aux_swap_destroy first: no old swapchain
     VkSwapchainKHR sw = VK_NULL_HANDLE;
     r = vk.vkCreateSwapchainKHR(V.dev, &ci, NULL, &sw);
-    if (g_aswap) {
-        for (uint32_t i = 0; i < g_animg; i++) {
-            if (g_asdone[i]) { vk.vkDestroySemaphore(V.dev, g_asdone[i], NULL); g_asdone[i] = VK_NULL_HANDLE; }
-            if (g_asview[i]) { vk.vkDestroyImageView(V.dev, g_asview[i], NULL); g_asview[i] = VK_NULL_HANDLE; }
-        }
-        g_animg = 0;
-        vk.vkDestroySwapchainKHR(V.dev, g_aswap, NULL);
-        g_aswap = VK_NULL_HANDLE;
-    }
     if (r) { VRED("dual_rtt: aux swapchain %ux%u fmt %d failed: %d", ext.width, ext.height, pick.format, r); return 0; }
     g_aswap = sw; g_aswap_fmt = pick.format; g_aext = ext; g_apre = pre; g_arecreate = 0;
     g_animg = DUAL_MAXIMG;
@@ -871,36 +761,6 @@ void pn_dual_present_aux(uint64_t wait_fence, unsigned main_k) {
     pthread_mutex_unlock(&g_aux_mu);
 }
 
-// ---------- Bottom-display touch forwarding ----------
-void nxhost_peanuts_dual_touch(int id, float u, float v, int down) {
-    static struct { int down; float x, y; } tf[16];
-    static pthread_mutex_t tmu = PTHREAD_MUTEX_INITIALIZER;
-    if (id < 0 || id >= 16) return;
-    int sov = VKA_ENV("PN_DUAL_SWAP", -1);
-    int swapped = sov >= 0 ? (sov != 0) : atomic_load_explicit(&g_swap_toggle, memory_order_relaxed);
-    if (swapped && down) return;   // Top screen is on Bottom display while swapped; don't inject DS bottom-screen taps
-    u = u < 0 ? 0 : u > 0.9999f ? 0.9999f : u;
-    v = v < 0 ? 0 : v > 0.9999f ? 0.9999f : v;
-    // Normalized rect where the game expects bottom-screen touches inside its 1920x1080 canvas.
-    // Default matches Left/Right layout (0,0,470,355 -> 0,0,0.2448,0.3287); override live with PN_DUAL_TOUCH_RECT=x,y,w,h.
-    float rx = 0.0f, ry = 0.0f, rw = 470.0f / 1920.0f, rh = 355.0f / 1080.0f;
-    char b[64] = {0};
-    if (vka_env_str("PN_DUAL_TOUCH_RECT", b, sizeof b) && b[0]) {
-        float px, py, pw, ph;
-        if (sscanf(b, "%f,%f,%f,%f", &px, &py, &pw, &ph) == 4 && pw > 0 && ph > 0) {
-            if (pw > 1.5f || ph > 1.5f) { rx = px / 1920.0f; ry = py / 1080.0f; rw = pw / 1920.0f; rh = ph / 1080.0f; }
-            else { rx = px; ry = py; rw = pw; rh = ph; }
-        }
-    }
-    float nx = rx + u * rw, ny = ry + v * rh;
-    dm_touch t[16]; int n = 0;
-    pthread_mutex_lock(&tmu);
-    tf[id].down = down != 0; tf[id].x = nx; tf[id].y = ny;
-    for (int i = 0; i < 16; i++) if (tf[i].down) { t[n].id = (uint32_t)i; t[n].x = tf[i].x; t[n].y = tf[i].y; n++; }
-    pthread_mutex_unlock(&tmu);
-    dm_touch_set(n ? t : NULL, n);
-}
-
 int nxhost_peanuts_dual_wanted(void) { return pn_dual_wanted(); }
 
 #else
@@ -910,5 +770,4 @@ void pn_dual_pad_note(uint64_t raw_b) { (void)raw_b; }
 uint64_t pn_dual_pad_mask(uint64_t b) { return b; }
 int nxhost_peanuts_dual_wanted(void) { return 0; }
 void nxhost_peanuts_aux_window(struct ANativeWindow *w) { (void)w; }
-void nxhost_peanuts_dual_touch(int id, float u, float v, int down) { (void)id; (void)u; (void)v; (void)down; }
 #endif

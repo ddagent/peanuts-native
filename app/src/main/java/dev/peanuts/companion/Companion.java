@@ -166,11 +166,18 @@ public final class Companion {
         return on;
     }
 
+    /** The game activity whose env files dualInEnv read (null: none yet), and what it found: the files are read once for each run, not at every decide() poll */
+    private static Activity dualEnvGame;
+    private static boolean dualEnvOn;
+
     /** Whether direct 4-RTT dual-screen mode (PN_DUAL_RTT) is active for this run. */
     private static boolean isDual(Activity game) {
         boolean dual = false;
         try { dual = Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) { }
-        if (!dual && game != null) dual = dualInEnv(game);
+        if (!dual && game != null) {
+            if (game != dualEnvGame) { dualEnvGame = game; dualEnvOn = dualInEnv(game); }
+            dual = dualEnvOn;
+        }
         return dual;
     }
 
@@ -581,6 +588,7 @@ public final class Companion {
         wanted = -1;
         GameScreen.close();
         decidingGame = null;
+        dualEnvGame = null;
         ui.removeCallbacksAndMessages(null);
         if (held != null) { GameHold.stop(held); held = null; }
         if (shown != null) { try { shown.dismiss(); } catch (RuntimeException ignored) {} shown = null; }
