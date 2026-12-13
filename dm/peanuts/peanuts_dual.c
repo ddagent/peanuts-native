@@ -7,7 +7,6 @@
 #include <android/native_window.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdlib.h>
 #include <string.h>
 
 enum { DUAL_PQ = 8, DUAL_NFRAME = 3, DUAL_MAXIMG = 8 };
@@ -33,14 +32,15 @@ int pn_dual_wanted(void) {
 typedef struct {
     vka_img *main_ds, *main_ui;
     vka_img *sub_ds, *sub_ui;
-    vka_img *comp_img;   // 1920x1080 final composite target when an encounter transition shader draws over Top
-    float top_uv[4];     // normalized [u0, v0, du, dv] of Top screen inside comp_img
+    vka_img *comp_img;   // 1920x1080 final composite target when an encounter transition shader draws over Top: Top is sampled from it at g_top_uv (keeps the ripple/zoom/fade)
     uint64_t ticket;
     int active;
-    int top_from_comp;   // 1 = sample Top from comp_img at top_uv (preserves encounter ripple/zoom/fade)
     int premul;   // 1 = ONE / ONE_MINUS_SRC_ALPHA, 0 = SRC_ALPHA / ONE_MINUS_SRC_ALPHA
     int swapped;  // 1 = Bottom DS screen on Top display, Top DS screen on Bottom display
 } dual_frame;
+
+// Top screen inside comp_img, normalized [u0, v0, du, dv]: the default Switch Big-Top-Right layout (Bottom 0..480, Top 480..1920)
+static const float g_top_uv[4] = {480.0f / 1920.0f, 0.0f, 1440.0f / 1920.0f, 1.0f};
 
 static struct {
     vka_img *ds_from_256;
@@ -51,7 +51,7 @@ static struct {
     vka_img *rt1440[6];
     int n1440;
     int extra_after;
-    int ui_blend_en, ui_src_rgb, ui_dst_rgb;
+    int ui_blend_en, ui_src_rgb;
     vka_img *comp_img;
     int top_fx;
 } g_rec;
@@ -94,11 +94,11 @@ static void df_drop(dual_frame *f) {
     if (f->sub_ds)  { vka_tex_drop(f->sub_ds);  f->sub_ds  = NULL; }
     if (f->sub_ui)  { vka_tex_drop(f->sub_ui);  f->sub_ui  = NULL; }
     if (f->comp_img){ vka_tex_drop(f->comp_img);f->comp_img= NULL; }
-    f->active = 0; f->top_from_comp = 0; f->ticket = 0;
+    f->active = 0; f->ticket = 0;
 }
 
 void pn_dual_observe_draw(vka_img *dst, VkFormat dst_fmt, uint32_t dst_w, uint32_t dst_h,
-                          vka_img *tex, int blend_en, int src_rgb, int dst_rgb) {
+                          vka_img *tex, int blend_en, int src_rgb) {
     if (!dst || !tex) return;
     // Pass 124 (256x192) -> 120 (512x384) unambiguously identifies RTOMain regardless of Screen Layout or L2 focus.
     if (dst_w == 512 && dst_h == 384 && dst_fmt == VK_FORMAT_R8G8B8A8_UNORM &&
@@ -132,13 +132,12 @@ void pn_dual_observe_draw(vka_img *dst, VkFormat dst_fmt, uint32_t dst_w, uint32
                     g_rec.npairs++;
                     g_rec.ui_blend_en = blend_en;
                     g_rec.ui_src_rgb = src_rgb;
-                    g_rec.ui_dst_rgb = dst_rgb;
                 } else {
                     g_rec.extra_after++;
                 }
                 g_rec.pending_ds = NULL;
             } else {
-                if (blend_en) { g_rec.ui_blend_en = blend_en; g_rec.ui_src_rgb = src_rgb; g_rec.ui_dst_rgb = dst_rgb; }
+                if (blend_en) { g_rec.ui_blend_en = blend_en; g_rec.ui_src_rgb = src_rgb; }
             }
         } else if ((g_rec.npairs >= 2 || g_rec.n1440 >= 2) && (tex->w > 16 || tex->h > 16)) {
             // Count non-trivial overlay draws after the DS screen targets; small 1-5 draw badges (Autosave/Manual Save) stay in DUAL.
@@ -220,14 +219,8 @@ void pn_dual_frame_fill(uint64_t ticket) {
             if (!out.active) df_drop(&out);
         }
     }
-    if (out.active && g_rec.top_fx && g_rec.comp_img && VKA_ENV("PN_DUAL_TRANSITION_FX", 1)) {
+    if (out.active && g_rec.top_fx && g_rec.comp_img && VKA_ENV("PN_DUAL_TRANSITION_FX", 1))
         out.comp_img = vka_tex_ref(g_rec.comp_img);
-        if (out.comp_img) {
-            out.top_from_comp = 1;
-            // Default Switch Big-Top-Right layout (Bottom 0..480, Top 480..1920).
-            out.top_uv[0] = 480.0f / 1920.0f; out.top_uv[1] = 0.0f; out.top_uv[2] = 1440.0f / 1920.0f; out.top_uv[3] = 1.0f;
-        }
-    }
     memset(&g_rec, 0, sizeof g_rec);
     pthread_mutex_lock(&g_dmu);
     dual_frame *slot = &g_ring[(ticket - 1) % DUAL_PQ];
@@ -498,9 +491,9 @@ static int dual_draw_pair(dual_pipe *p, VkCommandBuffer cb, VkImage dst_img, VkI
 int pn_dual_draw_top(VkCommandBuffer cb, VkImage dst_img, VkImageView dst_view, VkFormat fmt,
                      VkExtent2D ext, VkSurfaceTransformFlagBitsKHR pre, unsigned k) {
     if (k >= DUAL_NFRAME || !g_slot[k].active) return 0;
-    if (!g_slot[k].swapped && g_slot[k].top_from_comp && g_slot[k].comp_img) {
+    if (!g_slot[k].swapped && g_slot[k].comp_img) {
         return dual_draw_pair(&g_dp_top, cb, dst_img, dst_view, fmt, ext, pre, k,
-                              g_slot[k].comp_img, NULL, 0, g_slot[k].top_uv);
+                              g_slot[k].comp_img, NULL, 0, g_top_uv);
     }
     vka_img *ds = g_slot[k].swapped ? g_slot[k].sub_ds : g_slot[k].main_ds;
     vka_img *ui = g_slot[k].swapped ? g_slot[k].sub_ui : g_slot[k].main_ui;
@@ -694,11 +687,11 @@ void pn_dual_present_aux(uint64_t wait_fence, unsigned main_k) {
     int drew = 0;
     vka_img *s_ds = NULL, *s_ui = NULL;
     if (active) {
-        if (g_slot[main_k].swapped && g_slot[main_k].top_from_comp && g_slot[main_k].comp_img) {
+        if (g_slot[main_k].swapped && g_slot[main_k].comp_img) {
             s_ds = vka_tex_ref(g_slot[main_k].comp_img);
             s_ui = NULL;
             drew = dual_draw_pair(&g_dp_aux, cb, g_asimg[idx], g_asview[idx], g_aswap_fmt, g_aext, g_apre, ak,
-                                  s_ds, NULL, 0, g_slot[main_k].top_uv);
+                                  s_ds, NULL, 0, g_top_uv);
         } else {
             vka_img *bds = g_slot[main_k].swapped ? g_slot[main_k].main_ds : g_slot[main_k].sub_ds;
             vka_img *bui = g_slot[main_k].swapped ? g_slot[main_k].main_ui : g_slot[main_k].sub_ui;

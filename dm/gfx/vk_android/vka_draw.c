@@ -3346,7 +3346,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 if (ti && (!dt || (ti->w == 256 && ti->h == 192) || (ti->w == 512 && ti->h == 384) || (ti->w == 1440 && ti->h == 1080))) dt = ti;
             }
         }
-        pn_dual_observe_draw(R.cim[0], R.cf[0], R.cext[0].width, R.cext[0].height, dt, (d->color.blend_en & 1) != 0, (int)d->blend[0].src_rgb, (int)d->blend[0].dst_rgb);
+        pn_dual_observe_draw(R.cim[0], R.cf[0], R.cext[0].width, R.cext[0].height, dt, (d->color.blend_en & 1) != 0, (int)d->blend[0].src_rgb);
     }
     // PEANUTS end
     if ((R.df || R.sf) && !R.dread && depth_checked_pass != vka_n_rp && depth_sampled(sh, d)) {   // PEANUTS(upstream-candidate): a new pass needs its own scan
