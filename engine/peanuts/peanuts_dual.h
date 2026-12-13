@@ -23,7 +23,7 @@ uint64_t pn_dual_pad_mask(uint64_t buttons);
 #if defined(__ANDROID__)
 // Called from vka_draw.c (replay thread) on each draw while pn_dual_wanted() is on.
 void pn_dual_observe_draw(struct vka_img *dst, VkFormat dst_fmt, uint32_t dst_w, uint32_t dst_h,
-                          struct vka_img *tex, int blend_en, int src_rgb, int dst_rgb);
+                          struct vka_img *tex, int blend_en, int src_rgb);
 // Called from vka_present_fill (replay thread) at the end of a recorded frame.
 void pn_dual_frame_fill(uint64_t ticket);
 // Present thread lifecycle for main swapchain slot k (0..2).

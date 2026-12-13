@@ -3,7 +3,6 @@
 #include <jni.h>
 #include <android/native_window_jni.h>
 #include <stddef.h>
-#include <stdint.h>
 #include "peanuts_local.h"   // pn_local_utf16 (the snapshot and the room go up as UTF-16)
 
 #pragma weak nxhost_peanuts_snapshot

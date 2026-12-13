@@ -166,16 +166,16 @@ public final class Companion {
         return on;
     }
 
-    /** The game activity whose env files dualInEnv read (null: none yet), and what it found: the files are read once for each run, not at every decide() poll */
+    /** The game activity whose env files dualInEnv read last (null: none yet), and what it found: decide()'s 200 ms polls read the files once for each run */
     private static Activity dualEnvGame;
     private static boolean dualEnvOn;
 
-    /** Whether direct 4-RTT dual-screen mode (PN_DUAL_RTT) is active for this run. */
-    private static boolean isDual(Activity game) {
+    /** Whether direct 4-RTT dual-screen mode (PN_DUAL_RTT) is active for this run; poll: decide()'s poll, which reads the env files only for a new game activity. */
+    private static boolean isDual(Activity game, boolean poll) {
         boolean dual = false;
         try { dual = Bridge.dualWanted(); } catch (UnsatisfiedLinkError ignored) { }
         if (!dual && game != null) {
-            if (game != dualEnvGame) { dualEnvGame = game; dualEnvOn = dualInEnv(game); }
+            if (!poll || game != dualEnvGame) { dualEnvGame = game; dualEnvOn = dualInEnv(game); }
             dual = dualEnvOn;
         }
         return dual;
@@ -190,7 +190,7 @@ public final class Companion {
         if (screenUp) { screenUp = false; CompanionScreen.close(); Log.i(TAG, "the game left the foreground: the companion's screen is closed until it is back"); }
         GameScreen.away();
         if (shown != null) {
-            if (isDual(decidingGame)) {
+            if (isDual(decidingGame, false)) {
                 // Direct Vulkan SurfaceView must be dismissed so Android removes its SurfaceFlinger layer cleanly
                 closeWindows();
             } else {
@@ -502,7 +502,7 @@ public final class Companion {
     /** Temporarily release the second display in dual mode (PN_DUAL_RTT) while Switch TextInput (swkbd) is open so Android's soft keyboard can show there. */
     public static void keyboardOpen(boolean open) {
         if (open) {
-            if (!isDual(decidingGame)) return;
+            if (!isDual(decidingGame, false)) return;
             keyboardHidden = true;
             if (shown != null) {
                 Log.i(TAG, "keyboard open: dismissing dual-screen Presentation so IME can show");
@@ -604,7 +604,7 @@ public final class Companion {
         if (game == null || stopped || game.isFinishing() || game.isDestroyed()) return;
         int state = Bridge.rtStateSafe();
         boolean developerReadout = PeanutsPrefs.developerReadout(game);
-        boolean dual = isDual(game);
+        boolean dual = isDual(game, true);
         if (state == Bridge.RT_PENDING && !developerReadout && !dual) {
             ui.postDelayed(() -> decide(dm), DECIDE_POLL_MS);
             return;

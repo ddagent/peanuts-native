@@ -3207,7 +3207,7 @@ DRAW_STEP int draw_pass_prepare(draw_st *c) {
                 if (ti && (!dt || (ti->w == 256 && ti->h == 192) || (ti->w == 512 && ti->h == 384) || (ti->w == 1440 && ti->h == 1080))) dt = ti;
             }
         }
-        pn_dual_observe_draw(R.cim[0], R.cf[0], R.cext[0].width, R.cext[0].height, dt, (d->color.blend_en & 1) != 0, (int)d->blend[0].src_rgb, (int)d->blend[0].dst_rgb);
+        pn_dual_observe_draw(R.cim[0], R.cf[0], R.cext[0].width, R.cext[0].height, dt, (d->color.blend_en & 1) != 0, (int)d->blend[0].src_rgb);
     }
     if ((R.df || R.sf) && !R.dread && depth_checked_pass != vka_n_rp && depth_sampled(sh, d)) {   // a new pass needs its own scan
         vka_dread_act act = vka_dloop_action(1, depth_writes_d(d), V.fb_loop, VKA_ENV("DM_VK_DLOOP_KEEP", 0));   // R.dloop / DM_VK_DLOOP_KEEP
