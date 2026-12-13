@@ -126,7 +126,6 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_Bridge_localHosts(JNIEnv *env, jclass cl
 
 __attribute__((weak)) int nxhost_peanuts_dual_wanted(void);
 __attribute__((weak)) void nxhost_peanuts_aux_window(ANativeWindow *w);
-__attribute__((weak)) void nxhost_peanuts_dual_touch(int id, float u, float v, int down);
 
 JNIEXPORT jboolean JNICALL Java_dev_peanuts_Bridge_dualWanted(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
@@ -138,9 +137,4 @@ JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_setAuxSurface(JNIEnv *env, jclass
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
     if (nxhost_peanuts_aux_window) nxhost_peanuts_aux_window(w);
     if (w) ANativeWindow_release(w);
-}
-
-JNIEXPORT void JNICALL Java_dev_peanuts_Bridge_dualTouch(JNIEnv *env, jclass cls, jint id, jfloat u, jfloat v, jboolean down) {
-    (void)env; (void)cls;
-    if (nxhost_peanuts_dual_touch) nxhost_peanuts_dual_touch(id, u, v, down ? 1 : 0);
 }

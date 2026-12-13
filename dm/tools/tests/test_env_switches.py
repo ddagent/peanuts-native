@@ -22,8 +22,8 @@ class EnvSwitches(unittest.TestCase):
     def test_fork_rows_live_readers(self):
         kept = {l.split('\t')[0] for l in env_switches.fork_rows()}
         self.assertIn('PN_GPU_FLOOR_BEAT', kept, 'read with env_int')
-        self.assertIn('PN_DUAL_SWAP', kept, 'read only with VKA_ENV (dm/peanuts/peanuts_dual.c)')
-        self.assertIn('PN_DUAL_TOUCH_RECT', kept, 'read only with vka_env_str')
+        self.assertIn('PN_DUAL_SWAP_BTN', kept, 'read only with VKA_ENV (dm/peanuts/peanuts_dual.c)')
+        self.assertIn('PN_DUAL_RTT', kept, 'read only with vka_env_str')
 
 
 class LedgerOptions(unittest.TestCase):

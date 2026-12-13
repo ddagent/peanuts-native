@@ -42,4 +42,3 @@ void pn_dual_present_aux(uint64_t wait_fence, unsigned k);
 // Launcher entry points (libnxhost.map: nxhost_*; host builds with -fvisibility=hidden)
 __attribute__((visibility("default"))) int nxhost_peanuts_dual_wanted(void);
 __attribute__((visibility("default"))) void nxhost_peanuts_aux_window(struct ANativeWindow *w);
-__attribute__((visibility("default"))) void nxhost_peanuts_dual_touch(int id, float u, float v, int down);
