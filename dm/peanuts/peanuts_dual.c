@@ -4,6 +4,7 @@
 #include "../gfx/vk_android/vka.h"
 #include "../gfx/vk_android/vka_present_rot.h"
 #include "../gfx/vk_android/vka_present_fit.h"
+#include "peanuts_dual_pick.h"
 #include <android/native_window.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -42,21 +43,8 @@ typedef struct {
 // Top screen inside comp_img, normalized [u0, v0, du, dv]: the default Switch Big-Top-Right layout (Bottom 0..480, Top 480..1920)
 static const float g_top_uv[4] = {480.0f / 1920.0f, 0.0f, 1440.0f / 1920.0f, 1.0f};
 
-static struct {
-    vka_img *ds_from_256;
-    uint64_t comp_serial;
-    vka_img *pending_ds;
-    struct { vka_img *ds, *ui; } pair[2];
-    int npairs;
-    vka_img *rt1440[6];
-    int n1440;
-    int extra_after;
-    int ui_blend_en, ui_src_rgb;
-    vka_img *comp_img;
-    int top_fx;
-} g_rec;
-
-static uint64_t g_latch_main_ds, g_latch_main_ui, g_latch_sub_ui;
+static pd_rec g_rec;
+static pd_latch g_latch;
 static pthread_mutex_t g_dmu = PTHREAD_MUTEX_INITIALIZER;
 static dual_frame g_ring[DUAL_PQ];
 static dual_frame g_slot[DUAL_NFRAME];   // owned by the present thread's main slot k
@@ -97,127 +85,22 @@ static void df_drop(dual_frame *f) {
     f->active = 0; f->ticket = 0;
 }
 
-void pn_dual_observe_draw(vka_img *dst, VkFormat dst_fmt, uint32_t dst_w, uint32_t dst_h,
-                          vka_img *tex, int blend_en, int src_rgb) {
-    if (!dst || !tex) return;
-    // Pass 124 (256x192) -> 120 (512x384) unambiguously identifies RTOMain regardless of Screen Layout or L2 focus.
-    if (dst_w == 512 && dst_h == 384 && dst_fmt == VK_FORMAT_R8G8B8A8_UNORM &&
-        tex->w == 256 && tex->h == 192 && tex->f.vk == VK_FORMAT_R8G8B8A8_UNORM) {
-        g_rec.ds_from_256 = dst;
-        return;
-    }
-    // Final 1920x1080 sRGB composite pass (e.g. serial 3141/3246)
-    if (dst_w == 1920 && dst_h == 1080 && dst_fmt == VK_FORMAT_R8G8B8A8_SRGB) {
-        if (g_rec.comp_serial && g_rec.comp_serial != dst->serial) {
-            g_rec.npairs = 0; g_rec.n1440 = 0; g_rec.pending_ds = NULL; g_rec.extra_after = 0;
-            g_rec.top_fx = 0;
-        }
-        g_rec.comp_serial = dst->serial;
-        g_rec.comp_img = dst;
-        if (tex->w == 512 && tex->h == 384 && tex->f.vk == VK_FORMAT_R8G8B8A8_UNORM) {
-            int repeat_ds = (g_rec.npairs >= 1 && g_rec.pair[0].ds == tex) ||
-                            (g_rec.npairs >= 2 && g_rec.pair[1].ds == tex);
-            if (repeat_ds) {
-                // Encounter transition post-process pass (e.g. wavy ripple / zoom / white fade drawn over Top on 1920x1080).
-                g_rec.top_fx = 1;
-            } else {
-                g_rec.pending_ds = tex;
-            }
-        } else if (tex->w == 1440 && tex->h == 1080 && tex->f.vk == VK_FORMAT_R8G8B8A8_UNORM) {
-            if (g_rec.n1440 < 6) g_rec.rt1440[g_rec.n1440++] = tex;
-            if (g_rec.pending_ds) {
-                if (g_rec.npairs < 2) {
-                    g_rec.pair[g_rec.npairs].ds = g_rec.pending_ds;
-                    g_rec.pair[g_rec.npairs].ui = tex;
-                    g_rec.npairs++;
-                    g_rec.ui_blend_en = blend_en;
-                    g_rec.ui_src_rgb = src_rgb;
-                } else {
-                    g_rec.extra_after++;
-                }
-                g_rec.pending_ds = NULL;
-            } else {
-                if (blend_en) { g_rec.ui_blend_en = blend_en; g_rec.ui_src_rgb = src_rgb; }
-            }
-        } else if ((g_rec.npairs >= 2 || g_rec.n1440 >= 2) && (tex->w > 16 || tex->h > 16)) {
-            // Count non-trivial overlay draws after the DS screen targets; small 1-5 draw badges (Autosave/Manual Save) stay in DUAL.
-            g_rec.extra_after++;
-        } else if (tex->w > 16 || tex->h > 16) {
-            g_rec.pending_ds = NULL;
-        }
-    }
+void pn_dual_observe_draw(vka_img *dst, VkFormat dst_fmt, vka_img *tex, int blend_en, int src_rgb) {
+    pd_observe(&g_rec, dst, dst_fmt, tex, blend_en, src_rgb);
 }
 
 void pn_dual_frame_fill(uint64_t ticket) {
     if (!pn_dual_wanted()) { memset(&g_rec, 0, sizeof g_rec); return; }
     dual_frame out = {0};
     out.ticket = ticket;
-    if (g_rec.npairs == 2 && g_rec.extra_after < 6 &&
-        g_rec.pair[0].ds && g_rec.pair[0].ui && g_rec.pair[1].ds && g_rec.pair[1].ui &&
-        g_rec.pair[0].ds != g_rec.pair[1].ds && g_rec.pair[0].ui != g_rec.pair[1].ui) {
-        int mi = -1;
-        if (g_latch_main_ds) {
-            if (g_rec.pair[0].ds->serial == g_latch_main_ds) mi = 0;
-            else if (g_rec.pair[1].ds->serial == g_latch_main_ds) mi = 1;
-        }
-        if (mi < 0 && g_rec.ds_from_256) {
-            if (g_rec.pair[0].ds == g_rec.ds_from_256) mi = 0;
-            else if (g_rec.pair[1].ds == g_rec.ds_from_256) mi = 1;
-        }
-        if (mi < 0) mi = g_rec.pair[0].ds->serial < g_rec.pair[1].ds->serial ? 0 : 1;
-        int si = 1 - mi;
-        g_latch_main_ui = g_rec.pair[mi].ui->serial;
-        g_latch_sub_ui  = g_rec.pair[si].ui->serial;
-        g_latch_main_ds = g_rec.pair[mi].ds->serial;
-        out.main_ds = vka_tex_ref(g_rec.pair[mi].ds);
-        out.main_ui = vka_tex_ref(g_rec.pair[mi].ui);
-        out.sub_ds  = vka_tex_ref(g_rec.pair[si].ds);
-        out.sub_ui  = vka_tex_ref(g_rec.pair[si].ui);
-        out.active  = (out.main_ds && out.main_ui && out.sub_ds && out.sub_ui) ? 1 : 0;
-        // NVN_BLEND_FUNC_ONE = 2 (premultiplied), NVN_BLEND_FUNC_SRC_ALPHA = 5 (straight alpha).
-        out.premul = g_rec.ui_blend_en && g_rec.ui_src_rgb == 2;
-        if (!out.active) df_drop(&out);
-    } else if (g_rec.n1440 >= 2 && g_rec.extra_after < 6) {
-        // Battle / 3D-RTT mode: Top = (1440x1080 3D battle RT e.g. 65) + RTOMainUI (122), Bottom = RTOSubUI (124) (+ optional 512x384).
-        vka_img *mui = NULL, *sui = NULL, *mbg = NULL, *sbg = NULL;
-        for (int i = 0; i < g_rec.n1440; i++) {
-            vka_img *im = g_rec.rt1440[i];
-            if (g_latch_main_ui && im->serial == g_latch_main_ui) {
-                mui = im;
-                if (i > 0 && g_rec.rt1440[i - 1]->serial != g_latch_sub_ui && g_rec.rt1440[i - 1] != im) mbg = g_rec.rt1440[i - 1];
-            } else if (g_latch_sub_ui && im->serial == g_latch_sub_ui) {
-                sui = im;
-                if (i > 0 && g_rec.rt1440[i - 1]->serial != g_latch_main_ui && g_rec.rt1440[i - 1] != im && g_rec.rt1440[i - 1] != mbg) sbg = g_rec.rt1440[i - 1];
-            }
-        }
-        if (!mui && !sui && !g_latch_main_ui && !g_latch_sub_ui) {
-            if (g_rec.npairs == 1 && g_rec.n1440 == 2) {
-                mui = g_rec.pair[0].ui; mbg = g_rec.pair[0].ds;
-                sui = (g_rec.rt1440[0] == mui) ? g_rec.rt1440[1] : g_rec.rt1440[0];
-                g_latch_main_ds = mbg->serial;
-                g_latch_main_ui = mui->serial;
-                g_latch_sub_ui  = sui->serial;
-            } else if (g_rec.n1440 == 3) {
-                mbg = g_rec.rt1440[0]; mui = g_rec.rt1440[1]; sui = g_rec.rt1440[2];
-            }
-        }
-        if (!mbg && mui && sui) {
-            for (int i = 0; i < g_rec.n1440; i++) {
-                vka_img *im = g_rec.rt1440[i];
-                if (im != mui && im != sui && im != sbg) { mbg = im; break; }
-            }
-        }
-        if (mui && sui) {
-            if (!mbg && g_rec.npairs == 1 && g_rec.pair[0].ui == mui) mbg = g_rec.pair[0].ds;
-            if (!sbg && g_rec.npairs == 1 && g_rec.pair[0].ui == sui) sbg = g_rec.pair[0].ds;
-            out.main_ds = mbg ? vka_tex_ref(mbg) : NULL;
-            out.main_ui = vka_tex_ref(mui);
-            out.sub_ds  = sbg ? vka_tex_ref(sbg) : NULL;
-            out.sub_ui  = vka_tex_ref(sui);
-            out.active  = (out.main_ui && out.sub_ui) ? 1 : 0;
-            out.premul = g_rec.ui_blend_en && g_rec.ui_src_rgb == 2;
-            if (!out.active) df_drop(&out);
-        }
+    pd_pick pk;
+    if (pd_choose(&g_rec, &g_latch, &pk)) {
+        out.main_ds = vka_tex_ref(pk.main_ds);
+        out.main_ui = vka_tex_ref(pk.main_ui);
+        out.sub_ds  = vka_tex_ref(pk.sub_ds);
+        out.sub_ui  = vka_tex_ref(pk.sub_ui);
+        out.active  = 1;
+        out.premul  = pk.premul;
     }
     if (out.active && g_rec.top_fx && g_rec.comp_img && VKA_ENV("PN_DUAL_TRANSITION_FX", 1))
         out.comp_img = vka_tex_ref(g_rec.comp_img);
@@ -473,7 +356,7 @@ static int dual_draw_pair(dual_pipe *p, VkCommandBuffer cb, VkImage dst_img, VkI
     vk.vkCmdSetViewport(cb, 0, 1, &v);
     vk.vkCmdSetScissor(cb, 0, 1, &sc);
     if (v_ds) {
-        int srgb_bg = ds && ds->w == 1440 && ds->h == 1080;
+        int srgb_bg = ds && ds->d.width == 1440 && ds->d.height == 1080;
         vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, srgb_bg ? p->pipe_opaque_srgb : p->pipe_opaque);
         vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->lay, 0, 1, &p->set[k][0], 0, NULL);
         vk.vkCmdDraw(cb, 3, 1, 0, 0);
