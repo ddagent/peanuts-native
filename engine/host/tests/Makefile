@@ -127,6 +127,7 @@ run: $(B)/t_motion $(B)/t_hid $(B)/t_touch $(B)/t_gesture $(B)/t_sf $(B)/t_vorbi
 	$(B)/t_android_place
 	$(B)/t_android_ovl
 	$(B)/t_android_pace
+	$(B)/t_pn_dual_pick dual_traces/*.trace
 	$(B)/t_android_skipwarn
 	$(B)/t_android_gmem
 	$(B)/t_android_fpenv
@@ -866,6 +867,13 @@ $(B)/t_android_gmem: t_android_gmem.c $(VKA)/vka_gmem.h ../../gfx/nvn/dmsh_abi.h
 # The pace line's parts (vka_pace.h)
 $(B)/t_android_pace: t_android_pace.c $(VKA)/vka_pace.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_pace.c -lm
+# The dual-screen screen finder (engine/peanuts/peanuts_dual_pick.h) replayed from dual_trace lines: hand-made scenes and phone logs in dual_traces/
+run: $(B)/t_pn_dual_pick
+$(B)/t_pn_dual_pick: t_pn_dual_pick.c ../../peanuts/peanuts_dual_pick.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_pn_dual_pick.c
+.PHONY: pn-dual-pick
+pn-dual-pick: $(B)/t_pn_dual_pick
+	$(B)/t_pn_dual_pick dual_traces/*.trace
 # The skipped-work warning's window logic (vka_skipwarn.h)
 $(B)/t_android_skipwarn: t_android_skipwarn.c $(VKA)/vka_skipwarn.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_skipwarn.c
